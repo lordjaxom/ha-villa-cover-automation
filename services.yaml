@@ -1,0 +1,7 @@
+open_all:
+  name: Rollos hochfahren
+  description: Fährt alle konfigurierten Rollos auf ihre Tages-Öffnungsposition.
+
+close_all:
+  name: Rollos runterfahren
+  description: Fährt alle konfigurierten Rollos auf ihre Tages-Schließposition.

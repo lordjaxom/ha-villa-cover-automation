@@ -1,0 +1,12 @@
+{
+  "domain": "villa_cover_automation",
+  "name": "Villa Cover Automation",
+  "codeowners": ["@lordjaxom"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/lordjaxom/ha-villa-cover-automation",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "requirements": ["PyYAML>=6.0.1"],
+  "version": "0.1.0"
+}
