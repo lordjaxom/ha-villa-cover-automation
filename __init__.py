@@ -1,27 +1,34 @@
 """__init__"""
 from __future__ import annotations
 
+import asyncio
 import logging
+import yaml
 from datetime import time as dt_time
 from typing import Any
 
-import yaml
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.helpers.event import async_track_time_change, async_track_state_change_event
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_CLOSE_TIME_ENTITY,
     CONF_COVERS_YAML,
-    CONF_NAME,
     CONF_OPEN_TIME_ENTITY,
     CONF_WEATHER_ENTITY,
     CONF_WORKDAY_ENTITY,
     DOMAIN,
     SERVICE_CLOSE_ALL,
     SERVICE_OPEN_ALL,
+    BUTTON_EVENT_BTN_UP,
+    BUTTON_EVENT_BTN_DOWN,
+    BUTTON_EVENT_SINGLE_PUSH,
+    BUTTON_EVENT_DOUBLE_PUSH,
+    BUTTON_EVENT_LONG_PUSH,
+    POSITION_TOLERANCE,
+    COVER_DELAY_SECONDS
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,13 +37,13 @@ _LOGGER = logging.getLogger(__name__)
 type VillaCoverConfigEntry = ConfigEntry[dict[str, Any]]
 
 
-async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
     """Set up Villa Cover Automation and register services."""
 
-    async def handle_open_all(call: ServiceCall) -> None:
+    async def handle_open_all(_: ServiceCall) -> None:
         await _apply_mode(hass, "open")
 
-    async def handle_close_all(call: ServiceCall) -> None:
+    async def handle_close_all(_: ServiceCall) -> None:
         await _apply_mode(hass, "close")
 
     hass.services.async_register(DOMAIN, SERVICE_OPEN_ALL, handle_open_all)
@@ -53,13 +60,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: VillaCoverConfigEntry) -
     entry_data: dict[str, Any] = {
         "entry": entry,
         "unsub_callbacks": [],
-        "time_unsub_callbacks": []
+        "time_unsub_callbacks": [],
+        "button_hold_active": {}
     }
 
     hass.data[DOMAIN][entry.entry_id] = entry_data
 
     _register_time_triggers(hass, entry)
     _register_time_entity_change_listener(hass, entry)
+    _register_button_listeners(hass, entry)
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
@@ -98,6 +107,7 @@ async def _apply_mode(hass: HomeAssistant, mode: str) -> None:
     for entry in entries.values():
         covers = _parse_covers(entry.options.get(CONF_COVERS_YAML, ""))
         is_workday = _is_workday(hass, entry)
+        moved_any = False
 
         for cover in covers:
             cover_entity = cover.get("cover_entity")
@@ -116,6 +126,9 @@ async def _apply_mode(hass: HomeAssistant, mode: str) -> None:
                 )
                 continue
 
+            if moved_any:
+                await asyncio.sleep(COVER_DELAY_SECONDS)
+
             _LOGGER.info(
                 "Setting %s to position %s for mode %s",
                 cover_entity,
@@ -132,6 +145,8 @@ async def _apply_mode(hass: HomeAssistant, mode: str) -> None:
                 },
                 blocking=False,
             )
+
+            moved_any = True
 
 
 def _parse_covers(covers_yaml: str) -> list[dict[str, Any]]:
@@ -209,11 +224,11 @@ def _register_time_triggers(hass: HomeAssistant, entry: VillaCoverConfigEntry) -
     open_time_entity = entry.options.get(CONF_OPEN_TIME_ENTITY)
     close_time_entity = entry.options.get(CONF_CLOSE_TIME_ENTITY)
 
-    async def handle_open_time(now) -> None:
+    async def handle_open_time(_) -> None:
         _LOGGER.info("Open time reached, applying open mode")
         await _apply_mode(hass, "open")
 
-    async def handle_close_time(now) -> None:
+    async def handle_close_time(_) -> None:
         _LOGGER.info("Close time reached, applying close mode")
         await _apply_mode(hass, "close")
 
@@ -275,6 +290,288 @@ def _register_time_entity_change_listener(
     )
 
     hass.data[DOMAIN][entry.entry_id]["unsub_callbacks"].append(unsub)
+
+
+def _register_button_listeners(hass: HomeAssistant, entry: VillaCoverConfigEntry) -> None:
+    """Register optional button event listeners for configured covers."""
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+    covers = _parse_covers(entry.options.get(CONF_COVERS_YAML, ""))
+
+    for cover in covers:
+        cover_entity = cover.get("cover_entity")
+        button_up_entity = cover.get("button_up_entity")
+        button_down_entity = cover.get("button_down_entity")
+
+        if not cover_entity:
+            continue
+
+        if button_up_entity:
+            _LOGGER.info(
+                "Registering UP button listener for %s: %s",
+                cover_entity,
+                button_up_entity,
+            )
+
+            async def handle_up_event(
+                event: Event,
+                cover_config: dict[str, Any] = cover,
+            ) -> None:
+                await _handle_button_event(hass, entry, cover_config, "up", event)
+
+            unsub = async_track_state_change_event(
+                hass,
+                [button_up_entity],
+                handle_up_event,
+            )
+            entry_data["unsub_callbacks"].append(unsub)
+
+        if button_down_entity:
+            _LOGGER.info(
+                "Registering DOWN button listener for %s: %s",
+                cover_entity,
+                button_down_entity,
+            )
+
+            async def handle_down_event(
+                event: Event,
+                cover_config: dict[str, Any] = cover,
+            ) -> None:
+                await _handle_button_event(hass, entry, cover_config, "down", event)
+
+            unsub = async_track_state_change_event(
+                hass,
+                [button_down_entity],
+                handle_down_event,
+            )
+            entry_data["unsub_callbacks"].append(unsub)
+
+
+async def _handle_button_event(
+    hass: HomeAssistant,
+    entry: VillaCoverConfigEntry,
+    cover_config: dict[str, Any],
+    direction: str,
+    event: Event,
+) -> None:
+    """Handle a Shelly button event for a cover."""
+    old_state = event.data.get("old_state")
+    new_state = event.data.get("new_state")
+    if old_state is None or new_state is None:
+        return
+
+    event_type = str(new_state.attributes.get("event_type", "")).lower()
+    if not event_type:
+        return
+
+    cover_entity = cover_config.get("cover_entity")
+    if not cover_entity:
+        return
+
+    _LOGGER.debug(
+        "Button event for %s direction=%s event_type=%s",
+        cover_entity,
+        direction,
+        event_type,
+    )
+
+    if event_type == BUTTON_EVENT_BTN_DOWN:
+        # Start of every sequence. Ignore.
+        return
+
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+    hold_active: dict[str, bool] = entry_data["button_hold_active"]
+
+    if event_type == BUTTON_EVENT_BTN_UP:
+        if hold_active.get(cover_entity, False):
+            _LOGGER.debug("Stopping %s after long push release", cover_entity)
+            hold_active[cover_entity] = False
+            await _cover_stop(hass, cover_entity)
+        return
+
+    if event_type == BUTTON_EVENT_SINGLE_PUSH:
+        hold_active[cover_entity] = False
+        await _handle_single_push(hass, entry, cover_config, direction)
+        return
+
+    if event_type == BUTTON_EVENT_DOUBLE_PUSH:
+        hold_active[cover_entity] = False
+        await _handle_double_push(hass, cover_entity, direction)
+        return
+
+    if event_type == BUTTON_EVENT_LONG_PUSH:
+        hold_active[cover_entity] = True
+        await _handle_long_push(hass, cover_entity, direction)
+        return
+
+    _LOGGER.debug("Ignoring unsupported button event type: %s", event_type)
+
+
+async def _handle_single_push(
+    hass: HomeAssistant,
+    entry: VillaCoverConfigEntry,
+    cover_config: dict[str, Any],
+    direction: str,
+) -> None:
+    """Handle single push: stop if moving same direction, otherwise next position."""
+    cover_entity = cover_config["cover_entity"]
+    cover_state = hass.states.get(cover_entity)
+
+    if cover_state is None:
+        _LOGGER.warning("Cover entity %s not found", cover_entity)
+        return
+
+    if direction == "up" and cover_state.state == "opening":
+        _LOGGER.debug("Single UP while opening: stopping %s", cover_entity)
+        await _cover_stop(hass, cover_entity)
+        return
+
+    if direction == "down" and cover_state.state == "closing":
+        _LOGGER.debug("Single DOWN while closing: stopping %s", cover_entity)
+        await _cover_stop(hass, cover_entity)
+        return
+
+    current_position = _get_current_position(cover_state)
+    target_positions = _get_button_target_positions(cover_config, _is_workday(hass, entry))
+
+    target_position = _next_position(
+        current_position=current_position,
+        direction=direction,
+        target_positions=target_positions,
+    )
+
+    _LOGGER.info(
+        "Single %s for %s: current=%s targets=%s target=%s",
+        direction,
+        cover_entity,
+        current_position,
+        target_positions,
+        target_position,
+    )
+
+    await _cover_set_position(hass, cover_entity, target_position)
+
+
+async def _handle_double_push(
+    hass: HomeAssistant,
+    cover_entity: str,
+    direction: str,
+) -> None:
+    """Handle double push: move to end position."""
+    if direction == "up":
+        _LOGGER.info("Double UP for %s: opening fully", cover_entity)
+        await _cover_open(hass, cover_entity)
+    else:
+        _LOGGER.info("Double DOWN for %s: closing fully", cover_entity)
+        await _cover_close(hass, cover_entity)
+
+
+async def _handle_long_push(
+    hass: HomeAssistant,
+    cover_entity: str,
+    direction: str,
+) -> None:
+    """Handle long push: move until btn_up."""
+    if direction == "up":
+        _LOGGER.info("Long UP for %s: opening until release", cover_entity)
+        await _cover_open(hass, cover_entity)
+    else:
+        _LOGGER.info("Long DOWN for %s: closing until release", cover_entity)
+        await _cover_close(hass, cover_entity)
+
+
+async def _cover_set_position(
+    hass: HomeAssistant,
+    cover_entity: str,
+    position: int,
+) -> None:
+    """Set a cover position."""
+    await hass.services.async_call(
+        "cover",
+        "set_cover_position",
+        {
+            "entity_id": cover_entity,
+            "position": position,
+        },
+        blocking=False,
+    )
+
+
+async def _cover_open(hass: HomeAssistant, cover_entity: str) -> None:
+    """Open a cover."""
+    await hass.services.async_call(
+        "cover",
+        "open_cover",
+        {"entity_id": cover_entity},
+        blocking=False,
+    )
+
+
+async def _cover_close(hass: HomeAssistant, cover_entity: str) -> None:
+    """Close a cover."""
+    await hass.services.async_call(
+        "cover",
+        "close_cover",
+        {"entity_id": cover_entity},
+        blocking=False,
+    )
+
+
+async def _cover_stop(hass: HomeAssistant, cover_entity: str) -> None:
+    """Stop a cover."""
+    await hass.services.async_call(
+        "cover",
+        "stop_cover",
+        {"entity_id": cover_entity},
+        blocking=False,
+    )
+
+
+def _get_current_position(state) -> int:
+    """Read current_position from a cover state."""
+    try:
+        return int(state.attributes.get("current_position", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _get_button_target_positions(
+    cover: dict[str, Any],
+    is_workday: bool,
+) -> list[int]:
+    """Return all valid target positions for button stepping."""
+    open_key = "open_position_workday" if is_workday else "open_position_weekend"
+    close_key = "close_position_workday" if is_workday else "close_position_weekend"
+
+    open_position = _int_position(cover.get(open_key, -1))
+    protect_position = _int_position(cover.get("protect_position", -1))
+    close_position = _int_position(cover.get(close_key, -1))
+
+    candidates = {100, open_position, protect_position, close_position, 0}
+
+    return sorted(list(filter(lambda p: p != -1, candidates)))
+
+
+def _next_position(
+    current_position: int,
+    direction: str,
+    target_positions: list[int],
+) -> int:
+    """Return next target position in the given direction."""
+    if not target_positions:
+        return 100 if direction == "up" else 0
+
+    tolerance = POSITION_TOLERANCE
+
+    if direction == "up":
+        for position in target_positions:
+            if position > current_position + tolerance:
+                return position
+        return target_positions[-1]
+
+    for position in reversed(target_positions):
+        if position < current_position - tolerance:
+            return position
+    return target_positions[0]
 
 
 def _is_workday(hass: HomeAssistant, entry: VillaCoverConfigEntry) -> bool:

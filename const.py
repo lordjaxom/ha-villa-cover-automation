@@ -12,3 +12,12 @@ DEFAULT_NAME = "Villa Cover Automation"
 
 SERVICE_OPEN_ALL = "open_all"
 SERVICE_CLOSE_ALL = "close_all"
+
+BUTTON_EVENT_BTN_UP = "btn_up"
+BUTTON_EVENT_BTN_DOWN = "btn_down"
+BUTTON_EVENT_SINGLE_PUSH = "single_push"
+BUTTON_EVENT_DOUBLE_PUSH = "double_push"
+BUTTON_EVENT_LONG_PUSH = "long_push"
+
+POSITION_TOLERANCE = 3
+COVER_DELAY_SECONDS = 10
