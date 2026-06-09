@@ -55,7 +55,6 @@ async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: VillaCoverConfigEntry) -> bool:
     """Set up a config entry."""
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = entry
 
     entry_data: dict[str, Any] = {
         "entry": entry,
@@ -77,7 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: VillaCoverConfigEntry) -
 
 async def async_unload_entry(hass: HomeAssistant, entry: VillaCoverConfigEntry) -> bool:
     """Unload a config entry."""
-    entry_data = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    entry_data = hass.data[DOMAIN].pop(entry.entry_id, None)
 
     if entry_data:
         for unsub in entry_data.get("unsub_callbacks", []):
@@ -98,13 +97,15 @@ async def _async_update_listener(
 
 async def _apply_mode(hass: HomeAssistant, mode: str) -> None:
     """Apply open or close mode to all configured covers."""
-    entries: dict[str, VillaCoverConfigEntry] = hass.data.get(DOMAIN, {})
+    entries: dict[str, Any] = hass.data[DOMAIN]
 
     if not entries:
         _LOGGER.warning("No %s config entries found", DOMAIN)
         return
 
-    for entry in entries.values():
+    for entry_data in entries.values():
+        entry: VillaCoverConfigEntry = entry_data["entry"]
+
         covers = _parse_covers(entry.options.get(CONF_COVERS_YAML, ""))
         is_workday = _is_workday(hass, entry)
         moved_any = False
