@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import yaml
-from datetime import time as dt_time
+from datetime import time, datetime, timedelta
 from typing import Any
 
+import yaml
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, ServiceCall
-from homeassistant.helpers.event import async_track_time_change, async_track_state_change_event
+from homeassistant.helpers.event import async_track_point_in_time, async_track_state_change_event
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt
 
 from .const import (
     CONF_CLOSE_TIME_ENTITY,
@@ -95,6 +96,54 @@ async def _async_update_listener(
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+async def _apply_mode_for_entry(
+    hass: HomeAssistant,
+    entry: VillaCoverConfigEntry,
+    mode: str
+) -> None:
+    covers = _parse_covers(entry.options.get(CONF_COVERS_YAML, ""))
+    is_workday = _is_workday(hass, entry)
+    moved_any = False
+
+    for cover in covers:
+        cover_entity = cover.get("cover_entity")
+        if not cover_entity:
+            _LOGGER.warning("Skipping cover without cover_entity: %s", cover)
+            continue
+
+        position = _pick_position(cover, mode, is_workday)
+
+        if position < 0:
+            _LOGGER.debug(
+                "Skipping %s for mode %s because position is %s",
+                cover_entity,
+                mode,
+                position,
+            )
+            continue
+
+        if moved_any:
+            await asyncio.sleep(COVER_DELAY_SECONDS)
+
+        _LOGGER.info(
+            "Setting %s to position %s for mode %s",
+            cover_entity,
+            position,
+            mode,
+        )
+
+        await hass.services.async_call(
+            "cover",
+            "set_cover_position",
+            {
+                "entity_id": cover_entity,
+                "position": position,
+            },
+            blocking=False,
+        )
+        moved_any = True
+
+
 async def _apply_mode(hass: HomeAssistant, mode: str) -> None:
     """Apply open or close mode to all configured covers."""
     entries: dict[str, Any] = hass.data[DOMAIN]
@@ -105,49 +154,7 @@ async def _apply_mode(hass: HomeAssistant, mode: str) -> None:
 
     for entry_data in entries.values():
         entry: VillaCoverConfigEntry = entry_data["entry"]
-
-        covers = _parse_covers(entry.options.get(CONF_COVERS_YAML, ""))
-        is_workday = _is_workday(hass, entry)
-        moved_any = False
-
-        for cover in covers:
-            cover_entity = cover.get("cover_entity")
-            if not cover_entity:
-                _LOGGER.warning("Skipping cover without cover_entity: %s", cover)
-                continue
-
-            position = _pick_position(cover, mode, is_workday)
-
-            if position < 0:
-                _LOGGER.debug(
-                    "Skipping %s for mode %s because position is %s",
-                    cover_entity,
-                    mode,
-                    position,
-                )
-                continue
-
-            if moved_any:
-                await asyncio.sleep(COVER_DELAY_SECONDS)
-
-            _LOGGER.info(
-                "Setting %s to position %s for mode %s",
-                cover_entity,
-                position,
-                mode,
-            )
-
-            await hass.services.async_call(
-                "cover",
-                "set_cover_position",
-                {
-                    "entity_id": cover_entity,
-                    "position": position,
-                },
-                blocking=False,
-            )
-
-            moved_any = True
+        await _apply_mode_for_entry(hass, entry, mode)
 
 
 def _parse_covers(covers_yaml: str) -> list[dict[str, Any]]:
@@ -178,7 +185,7 @@ def _parse_covers(covers_yaml: str) -> list[dict[str, Any]]:
     return covers
 
 
-def _get_time_from_entity(hass: HomeAssistant, entity_id: str) -> dt_time | None:
+def _get_time_from_entity(hass: HomeAssistant, entity_id: str) -> time | None:
     """Read a time value from an input_datetime entity."""
     state = hass.states.get(entity_id)
 
@@ -189,26 +196,10 @@ def _get_time_from_entity(hass: HomeAssistant, entity_id: str) -> dt_time | None
     hour = state.attributes.get("hour")
     minute = state.attributes.get("minute")
     second = state.attributes.get("second", 0)
-
-    if hour is not None and minute is not None:
-        try:
-            return dt_time(int(hour), int(minute), int(second))
-        except (TypeError, ValueError):
-            return None
-
-    # Fallback: state might be "HH:MM:SS" or "HH:MM".
     try:
-        parts = [int(part) for part in state.state.split(":")]
-    except ValueError:
+        return time(int(hour), int(minute), int(second))
+    except (TypeError, ValueError):
         return None
-
-    if len(parts) == 2:
-        return dt_time(parts[0], parts[1], 0)
-
-    if len(parts) == 3:
-        return dt_time(parts[0], parts[1], parts[2])
-
-    return None
 
 
 def _register_time_triggers(hass: HomeAssistant, entry: VillaCoverConfigEntry) -> None:
@@ -220,46 +211,38 @@ def _register_time_triggers(hass: HomeAssistant, entry: VillaCoverConfigEntry) -
 
     entry_data["time_unsub_callbacks"] = []
 
-    unsub_callbacks: list[Any] = entry_data["time_unsub_callbacks"]
+    open_callback = _register_time_trigger_callback(hass, entry, CONF_OPEN_TIME_ENTITY, "open")
+    if open_callback is not None:
+        entry_data["time_unsub_callbacks"].append(open_callback)
 
-    open_time_entity = entry.options.get(CONF_OPEN_TIME_ENTITY)
-    close_time_entity = entry.options.get(CONF_CLOSE_TIME_ENTITY)
+    close_callback = _register_time_trigger_callback(hass, entry, CONF_CLOSE_TIME_ENTITY, "close")
+    if close_callback is not None:
+        entry_data["time_unsub_callbacks"].append(close_callback)
 
-    async def handle_open_time(_) -> None:
-        _LOGGER.info("Open time reached, applying open mode")
-        await _apply_mode(hass, "open")
 
-    async def handle_close_time(_) -> None:
-        _LOGGER.info("Close time reached, applying close mode")
-        await _apply_mode(hass, "close")
+def _register_time_trigger_callback(
+    hass: HomeAssistant,
+    entry: VillaCoverConfigEntry,
+    option: str,
+    mode: str
+) -> None:
+    """Make a handler for option and mode if applicable."""
+    time_entity = entry.options.get(option)
+    if not time_entity:
+        return
 
-    if open_time_entity:
-        open_time = _get_time_from_entity(hass, open_time_entity)
-        if open_time is not None:
-            _LOGGER.debug("Registering open time trigger at %s", open_time)
-            unsub_callbacks.append(
-                async_track_time_change(
-                    hass,
-                    handle_open_time,
-                    hour=open_time.hour,
-                    minute=open_time.minute,
-                    second=open_time.second,
-                )
-            )
+    trigger_time = _get_time_from_entity(hass, time_entity)
+    if trigger_time is None:
+        return
 
-    if close_time_entity:
-        close_time = _get_time_from_entity(hass, close_time_entity)
-        if close_time is not None:
-            _LOGGER.debug("Registering close time trigger at %s", close_time)
-            unsub_callbacks.append(
-                async_track_time_change(
-                    hass,
-                    handle_close_time,
-                    hour=close_time.hour,
-                    minute=close_time.minute,
-                    second=close_time.second,
-                )
-            )
+    next_trigger_time = _next_datetime_for_time(trigger_time)
+    async def handle_trigger_time(_) -> None:
+        _LOGGER.info("Time reached for %s of %s at %s", mode, entry.title, next_trigger_time)
+        await _apply_mode_for_entry(hass, entry, mode)
+        _register_time_triggers(hass, entry)
+
+    _LOGGER.debug("Registering %s time trigger for %s at %s", mode, entry.title, next_trigger_time)
+    return async_track_point_in_time(hass, handle_trigger_time, next_trigger_time)
 
 
 def _register_time_entity_change_listener(
@@ -620,3 +603,19 @@ def _int_position(value: Any) -> int:
         return 100
 
     return position
+
+
+def _next_datetime_for_time(trigger_time: time) -> datetime:
+    """Return the next local datetime for a time-of-day."""
+    now = dt.now()
+    candidate = now.replace(
+        hour=trigger_time.hour,
+        minute=trigger_time.minute,
+        second=trigger_time.second,
+        microsecond=0,
+    )
+
+    if candidate <= now:
+        candidate += timedelta(days=1)
+
+    return candidate
