@@ -5,3 +5,36 @@ open_all:
 close_all:
   name: Rollos runterfahren
   description: Fährt alle konfigurierten Rollos auf ihre Tages-Schließposition.
+
+button_event:
+  name: Rolladen-Tasterereignis verarbeiten
+  description: Verarbeitet ein extern erzeugtes Tasterereignis für einen konfigurierten Rolladen.
+  fields:
+    cover_entity:
+      name: Cover entity
+      description: Zu steuernde Cover-Entity.
+      required: true
+      selector:
+        entity:
+          domain: cover
+    direction:
+      name: Direction
+      description: Richtung des Tasters.
+      required: true
+      selector:
+        select:
+          options:
+            - up
+            - down
+    event_type:
+      name: Event type
+      description: Tasterereignis.
+      required: true
+      selector:
+        select:
+          options:
+            - btn_down
+            - btn_up
+            - single_push
+            - double_push
+            - long_push

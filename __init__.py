@@ -6,10 +6,12 @@ import logging
 from datetime import time, datetime, timedelta
 from typing import Any
 
+from voluptuous import In, Required, Schema
 import yaml
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.helpers import config_validation
 from homeassistant.helpers.event import async_track_point_in_time, async_track_state_change_event
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt
@@ -23,11 +25,18 @@ from .const import (
     DOMAIN,
     SERVICE_CLOSE_ALL,
     SERVICE_OPEN_ALL,
+    SERVICE_BUTTON_EVENT,
+    ATTR_COVER_ENTITY,
+    ATTR_DIRECTION,
+    ATTR_EVENT_TYPE,
     BUTTON_EVENT_BTN_UP,
     BUTTON_EVENT_BTN_DOWN,
     BUTTON_EVENT_SINGLE_PUSH,
     BUTTON_EVENT_DOUBLE_PUSH,
+    BUTTON_EVENT_TRIPLE_PUSH,
     BUTTON_EVENT_LONG_PUSH,
+    DIRECTION_UP,
+    DIRECTION_DOWN,
     POSITION_TOLERANCE,
     COVER_DELAY_SECONDS
 )
@@ -47,8 +56,27 @@ async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
     async def handle_close_all(_: ServiceCall) -> None:
         await _apply_mode(hass, "close")
 
+    async def handle_button_event(call: ServiceCall) -> None:
+        await _handle_button_event_from_service(
+            hass=hass,
+            cover_entity=call.data[ATTR_COVER_ENTITY],
+            direction=call.data[ATTR_DIRECTION],
+            event_type=call.data[ATTR_EVENT_TYPE],
+        )
+
     hass.services.async_register(DOMAIN, SERVICE_OPEN_ALL, handle_open_all)
     hass.services.async_register(DOMAIN, SERVICE_CLOSE_ALL, handle_close_all)
+    hass.services.async_register(DOMAIN, SERVICE_BUTTON_EVENT, handle_button_event, schema=Schema({
+        Required(ATTR_COVER_ENTITY): config_validation.entity_id,
+        Required(ATTR_DIRECTION): In([DIRECTION_UP, DIRECTION_DOWN]),
+        Required(ATTR_EVENT_TYPE): In([
+            BUTTON_EVENT_BTN_DOWN,
+            BUTTON_EVENT_BTN_UP,
+            BUTTON_EVENT_SINGLE_PUSH,
+            BUTTON_EVENT_DOUBLE_PUSH,
+            BUTTON_EVENT_LONG_PUSH
+        ])
+    }))
 
     return True
 
@@ -300,7 +328,8 @@ def _register_button_listeners(hass: HomeAssistant, entry: VillaCoverConfigEntry
                 event: Event,
                 cover_config: dict[str, Any] = cover,
             ) -> None:
-                await _handle_button_event(hass, entry, cover_config, "up", event)
+                await _handle_button_event_from_button(hass, entry, cover_config, DIRECTION_UP,
+                                                       event)
 
             unsub = async_track_state_change_event(
                 hass,
@@ -320,7 +349,8 @@ def _register_button_listeners(hass: HomeAssistant, entry: VillaCoverConfigEntry
                 event: Event,
                 cover_config: dict[str, Any] = cover,
             ) -> None:
-                await _handle_button_event(hass, entry, cover_config, "down", event)
+                await _handle_button_event_from_button(hass, entry, cover_config, DIRECTION_DOWN,
+                                                       event)
 
             unsub = async_track_state_change_event(
                 hass,
@@ -330,23 +360,86 @@ def _register_button_listeners(hass: HomeAssistant, entry: VillaCoverConfigEntry
             entry_data["unsub_callbacks"].append(unsub)
 
 
-async def _handle_button_event(
+async def _handle_button_event_from_service(
+    hass: HomeAssistant,
+    cover_entity: str,
+    direction: str,
+    event_type: str
+) -> None:
+    """Handle a button event submitted through the integration service."""
+    event_type = event_type.lower().strip()
+    direction = direction.lower().strip()
+
+    for entry_data in hass.data.get(DOMAIN, {}).values():
+        entry: VillaCoverConfigEntry = entry_data["entry"]
+        covers = _parse_covers(entry.options.get(CONF_COVERS_YAML, ""))
+
+        for cover_config in covers:
+            if cover_config.get("cover_entity") != cover_entity:
+                continue
+
+            await _handle_button_event(
+                hass=hass,
+                entry=entry,
+                cover_config=cover_config,
+                direction=direction,
+                event_type=event_type,
+            )
+            return
+
+    _LOGGER.warning(
+        "No configured cover found for button event: cover_entity=%s direction=%s event_type=%s",
+        cover_entity,
+        direction,
+        event_type,
+    )
+
+
+async def _handle_button_event_from_button(
     hass: HomeAssistant,
     entry: VillaCoverConfigEntry,
     cover_config: dict[str, Any],
     direction: str,
     event: Event,
 ) -> None:
-    """Handle a Shelly button event for a cover."""
+    """Handle a Shelly button event entity state change."""
     old_state = event.data.get("old_state")
     new_state = event.data.get("new_state")
-    if old_state is None or new_state is None:
+
+    if new_state is None:
         return
 
-    event_type = str(new_state.attributes.get("event_type", "")).lower()
+    # Ignore restored/initial state when HA or the integration starts.
+    if old_state is None:
+        _LOGGER.debug(
+            "Ignoring initial/restored button state for %s direction=%s event_type=%s",
+            cover_config.get("cover_entity"),
+            direction,
+            new_state.attributes.get("event_type"),
+        )
+        return
+
+    event_type = str(new_state.attributes.get("event_type", "")).lower().strip()
     if not event_type:
         return
 
+    await _handle_button_event(
+        hass=hass,
+        entry=entry,
+        cover_config=cover_config,
+        direction=direction,
+        event_type=event_type,
+    )
+
+
+async def _handle_button_event(
+    hass: HomeAssistant,
+    entry: VillaCoverConfigEntry,
+    cover_config: dict[str, Any],
+    direction: str,
+    event_type: str
+) -> None:
+    """Handle a normalized button event for a cover."""
     cover_entity = cover_config.get("cover_entity")
     if not cover_entity:
         return
@@ -379,7 +472,12 @@ async def _handle_button_event(
 
     if event_type == BUTTON_EVENT_DOUBLE_PUSH:
         hold_active[cover_entity] = False
-        await _handle_double_push(hass, cover_entity, direction)
+        await _handle_double_push(hass, cover_config, direction)
+        return
+
+    if event_type == BUTTON_EVENT_TRIPLE_PUSH:
+        hold_active[cover_entity] = False
+        await _handle_triple_push(hass, cover_entity, direction)
         return
 
     if event_type == BUTTON_EVENT_LONG_PUSH:
@@ -404,12 +502,12 @@ async def _handle_single_push(
         _LOGGER.warning("Cover entity %s not found", cover_entity)
         return
 
-    if direction == "up" and cover_state.state == "opening":
+    if direction == DIRECTION_UP and cover_state.state == "opening":
         _LOGGER.debug("Single UP while opening: stopping %s", cover_entity)
         await _cover_stop(hass, cover_entity)
         return
 
-    if direction == "down" and cover_state.state == "closing":
+    if direction == DIRECTION_DOWN and cover_state.state == "closing":
         _LOGGER.debug("Single DOWN while closing: stopping %s", cover_entity)
         await _cover_stop(hass, cover_entity)
         return
@@ -437,15 +535,36 @@ async def _handle_single_push(
 
 async def _handle_double_push(
     hass: HomeAssistant,
+    cover_config: dict[str, Any],
+    _: str,
+) -> None:
+    """Handle double push: move to protect position."""
+    cover_entity = cover_config["cover_entity"]
+    cover_state = hass.states.get(cover_entity)
+
+    if cover_state is None:
+        _LOGGER.warning("Cover entity %s not found", cover_entity)
+        return
+
+    protect_position = _get_cover_protect_position(cover_config)
+    if protect_position == -1:
+        return
+
+    _LOGGER.info("Double for %s: target=%s", cover_entity, protect_position)
+    await _cover_set_position(hass, cover_entity, protect_position)
+
+
+async def _handle_triple_push(
+    hass: HomeAssistant,
     cover_entity: str,
     direction: str,
 ) -> None:
-    """Handle double push: move to end position."""
-    if direction == "up":
-        _LOGGER.info("Double UP for %s: opening fully", cover_entity)
+    """Handle triple push: move to end position."""
+    if direction == DIRECTION_UP:
+        _LOGGER.info("Triple UP for %s: opening fully", cover_entity)
         await _cover_open(hass, cover_entity)
     else:
-        _LOGGER.info("Double DOWN for %s: closing fully", cover_entity)
+        _LOGGER.info("Triple DOWN for %s: closing fully", cover_entity)
         await _cover_close(hass, cover_entity)
 
 
@@ -455,7 +574,7 @@ async def _handle_long_push(
     direction: str,
 ) -> None:
     """Handle long push: move until btn_up."""
-    if direction == "up":
+    if direction == DIRECTION_UP:
         _LOGGER.info("Long UP for %s: opening until release", cover_entity)
         await _cover_open(hass, cover_entity)
     else:
@@ -527,12 +646,19 @@ def _get_button_target_positions(
     close_key = "close_position_workday" if is_workday else "close_position_weekend"
 
     open_position = _int_position(cover.get(open_key, -1))
-    protect_position = _int_position(cover.get("protect_position", -1))
     close_position = _int_position(cover.get(close_key, -1))
 
-    candidates = {100, open_position, protect_position, close_position, 0}
+    candidates = {100, open_position, close_position, 0}
 
     return sorted(list(filter(lambda p: p != -1, candidates)))
+
+
+def _get_cover_protect_position(
+    cover: dict[str, Any],
+) -> int:
+    """Return the protect position for this cover."""
+    protect_position = _int_position(cover.get("protect_position", -1))
+    return protect_position
 
 
 def _next_position(
@@ -542,11 +668,11 @@ def _next_position(
 ) -> int:
     """Return next target position in the given direction."""
     if not target_positions:
-        return 100 if direction == "up" else 0
+        return 100 if direction == DIRECTION_UP else 0
 
     tolerance = POSITION_TOLERANCE
 
-    if direction == "up":
+    if direction == DIRECTION_UP:
         for position in target_positions:
             if position > current_position + tolerance:
                 return position
