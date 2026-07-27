@@ -409,18 +409,25 @@ async def _handle_button_event_from_button(
     if new_state is None:
         return
 
+    cover_entity = cover_config.get("cover_entity")
+    new_event_type = str(new_state.attributes.get("event_type", "")).lower().strip()
+
     # Ignore restored/initial state when HA or the integration starts.
     if old_state is None:
         _LOGGER.debug(
             "Ignoring initial/restored button state for %s direction=%s event_type=%s",
-            cover_config.get("cover_entity"),
-            direction,
-            new_state.attributes.get("event_type"),
+            cover_entity, direction, new_event_type,
         )
         return
 
-    event_type = str(new_state.attributes.get("event_type", "")).lower().strip()
-    if not event_type:
+    old_event_type = str(old_state.attributes.get("event_type", "")).lower().strip()
+
+    _LOGGER.debug(
+        "Button event for %s direction=%s old_event_type=%s, new_event_type=%s",
+        cover_entity, direction, old_event_type, new_event_type
+    )
+
+    if old_event_type in ("unknown", "unavailable") or new_event_type in ("unknown", "unavailable"):
         return
 
     await _handle_button_event(
@@ -428,7 +435,7 @@ async def _handle_button_event_from_button(
         entry=entry,
         cover_config=cover_config,
         direction=direction,
-        event_type=event_type,
+        event_type=new_event_type,
     )
 
 
