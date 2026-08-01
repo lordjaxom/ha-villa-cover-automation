@@ -40,6 +40,7 @@ from .const import (
     POSITION_TOLERANCE,
     COVER_DELAY_SECONDS
 )
+from .sun_protection import SunProtectionController
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: VillaCoverConfigEntry) -
         "entry": entry,
         "unsub_callbacks": [],
         "time_unsub_callbacks": [],
-        "button_hold_active": {}
+        "button_hold_active": {},
     }
 
     hass.data[DOMAIN][entry.entry_id] = entry_data
@@ -97,6 +98,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: VillaCoverConfigEntry) -
     _register_time_triggers(hass, entry)
     _register_time_entity_change_listener(hass, entry)
     _register_button_listeners(hass, entry)
+
+    sun_protection = SunProtectionController(
+        hass,
+        entry,
+        _parse_covers(entry.options.get(CONF_COVERS_YAML, "")),
+    )
+    entry_data["sun_protection"] = sun_protection
+    entry_data["unsub_callbacks"].extend(await sun_protection.async_setup())
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 

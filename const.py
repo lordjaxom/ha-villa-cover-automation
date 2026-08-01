@@ -7,8 +7,13 @@ CONF_WORKDAY_ENTITY = "workday_entity"
 CONF_OPEN_TIME_ENTITY = "open_time_entity"
 CONF_CLOSE_TIME_ENTITY = "close_time_entity"
 CONF_COVERS_YAML = "covers_yaml"
+CONF_SUN_ENTITY = "sun_entity"
+CONF_SUN_PROTECTION_ENTITY = "sun_protection_entity"
+CONF_SUN_ELEVATION_THRESHOLD = "sun_elevation_threshold"
 
 DEFAULT_NAME = "Villa Cover Automation"
+DEFAULT_SUN_ENTITY = "sun.sun"
+DEFAULT_SUN_ELEVATION_THRESHOLD = 8.0
 
 SERVICE_OPEN_ALL = "open_all"
 SERVICE_CLOSE_ALL = "close_all"

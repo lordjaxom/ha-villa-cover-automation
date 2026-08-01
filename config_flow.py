@@ -11,9 +11,14 @@ from .const import (
     CONF_CLOSE_TIME_ENTITY,
     CONF_COVERS_YAML,
     CONF_OPEN_TIME_ENTITY,
+    CONF_SUN_ELEVATION_THRESHOLD,
+    CONF_SUN_ENTITY,
+    CONF_SUN_PROTECTION_ENTITY,
     CONF_WEATHER_ENTITY,
     CONF_WORKDAY_ENTITY,
     DEFAULT_NAME,
+    DEFAULT_SUN_ELEVATION_THRESHOLD,
+    DEFAULT_SUN_ENTITY,
     DOMAIN,
 )
 
@@ -96,6 +101,33 @@ class VillaCoverAutomationOptionsFlow(config_entries.OptionsFlow):
                     default=options.get(CONF_CLOSE_TIME_ENTITY, ""),
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="input_datetime")
+                ),
+                vol.Optional(
+                    CONF_SUN_PROTECTION_ENTITY,
+                    default=options.get(CONF_SUN_PROTECTION_ENTITY, ""),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["input_boolean", "switch"])
+                ),
+                vol.Optional(
+                    CONF_SUN_ENTITY,
+                    default=options.get(CONF_SUN_ENTITY, DEFAULT_SUN_ENTITY),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="sun")
+                ),
+                vol.Optional(
+                    CONF_SUN_ELEVATION_THRESHOLD,
+                    default=options.get(
+                        CONF_SUN_ELEVATION_THRESHOLD,
+                        DEFAULT_SUN_ELEVATION_THRESHOLD,
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=-90,
+                        max=90,
+                        step=0.5,
+                        mode=selector.NumberSelectorMode.BOX,
+                        unit_of_measurement="°",
+                    )
                 ),
                 vol.Optional(
                     CONF_COVERS_YAML,
