@@ -139,6 +139,13 @@ async def _apply_mode_for_entry(
             _LOGGER.warning("Skipping cover without cover_entity: %s", cover)
             continue
 
+        if mode == "close" and _is_close_prevented(hass, cover):
+            _LOGGER.debug(
+                "Skipping %s for mode %s because prevent_close_sensor is on",
+                cover_entity, mode
+            )
+            continue
+
         position = _pick_position(cover, mode, is_workday)
 
         if position < 0:
@@ -689,6 +696,14 @@ def _next_position(
         if position < current_position - tolerance:
             return position
     return target_positions[0]
+
+
+def _is_close_prevented(
+    hass: HomeAssistant,
+    cover_config: dict[str, Any]
+) -> bool:
+    prevent_sensor = str(cover_config.get("prevent_close_sensor", "")).strip()
+    return prevent_sensor and hass.states.is_state(prevent_sensor, "on")
 
 
 def _is_workday(hass: HomeAssistant, entry: VillaCoverConfigEntry) -> bool:
